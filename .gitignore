@@ -1,0 +1,14 @@
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+*.log
+node_modules/
+dist/
+build/
+coverage/
+generated/
+exports/
+*.tgz
+*.zip
