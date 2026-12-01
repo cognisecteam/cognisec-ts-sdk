@@ -59,6 +59,38 @@ Use `getBunkerSetup()`, `getDeFiBunker()`, and related read methods to access th
 
 `requestTransaction()` creates a swap or withdrawal request. The account owner must review the latest details and approve the operation in Cognisec. The SDK does not provide a direct swap or withdrawal execution method, and an API key cannot authorize asset movement.
 
+## Errors and retry safety
+
+The SDK makes one attempt per call. It does not automatically retry on rate limits,
+server errors, or network failures, including transaction and paid AI requests.
+
+`CognisecApiError` exposes the HTTP `status`, `responseBody`, and `retryAfterMs`.
+The delay is parsed from either seconds or an HTTP date in the server's
+`Retry-After` header. It is `null` when the header is absent or invalid.
+It does not mean an operation is safe to retry.
+
+```js
+import { CognisecApiError } from "@cognisec/sdk";
+
+try {
+  await cognisec.listModels();
+} catch (error) {
+  if (error instanceof CognisecApiError && error.status === 429) {
+    // Schedule a later read if appropriate; no automatic retry occurs here.
+    console.error("Rate limited. Suggested delay (ms):", error.retryAfterMs);
+  } else {
+    throw error;
+  }
+}
+```
+
+A malformed successful JSON response throws `CognisecResponseError`.
+Network failures propagate from the configured fetch implementation.
+Neither failure proves that a write was rejected: check the operation's status
+before submitting it again. If you explicitly retry an idempotent chat or
+transaction request, reuse its original `requestId` and unchanged payload.
+Never generate a new ID merely because the response was lost.
+
 ## API reference
 
 See the [Cognisec API Reference](https://docs.cognisec.org/developer/api-reference) for scopes, endpoints, request limits, and the media upload flow.

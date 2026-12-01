@@ -12,3 +12,4 @@ generated/
 exports/
 *.tgz
 *.zip
+*.tsbuildinfo

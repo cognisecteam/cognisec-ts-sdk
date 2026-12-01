@@ -39,13 +39,48 @@ export type TransactionIntentInput = SwapIntentInput | WithdrawalIntentInput;
 export class CognisecApiError extends Error {
   readonly status: number;
   readonly responseBody: unknown;
+  /** Server-supplied wait in milliseconds; null when absent or invalid. */
+  readonly retryAfterMs: number | null;
 
-  constructor(message: string, status: number, responseBody: unknown) {
+  constructor(message: string, status: number, responseBody: unknown, headers?: Headers) {
     super(message);
     this.name = "CognisecApiError";
     this.status = status;
     this.responseBody = responseBody;
+    const retryAfter = headers?.get("Retry-After")?.trim();
+    if (retryAfter && /^\d+$/.test(retryAfter)) {
+      const milliseconds = Number(retryAfter) * 1000;
+      this.retryAfterMs = Number.isSafeInteger(milliseconds) ? milliseconds : null;
+    } else if (retryAfter && /^[A-Za-z]{3}, /.test(retryAfter)) {
+      const timestamp = Date.parse(retryAfter);
+      this.retryAfterMs = Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : null;
+    } else {
+      this.retryAfterMs = null;
+    }
   }
+}
+
+export class CognisecResponseError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Cognisec API returned invalid JSON with HTTP ${status}.`);
+    this.name = "CognisecResponseError";
+    this.status = status;
+  }
+}
+
+function apiErrorMessage(body: unknown, status: number): string {
+  if (body && typeof body === "object") {
+    const value = body as Record<string, unknown>;
+    if (typeof value.error === "string" && value.error.trim()) return value.error;
+    if (value.error && typeof value.error === "object" && "message" in value.error) {
+      const message = value.error.message;
+      if (typeof message === "string" && message.trim()) return message;
+    }
+    if (typeof value.message === "string" && value.message.trim()) return value.message;
+  }
+  return `Cognisec API request failed with HTTP ${status}.`;
 }
 
 const DEFAULT_BASE_URL = "https://app.cognisec.org/api/v1";
@@ -79,15 +114,20 @@ export class CognisecClient {
     if (response.status === 204) return undefined as T;
 
     const contentType = response.headers.get("content-type") ?? "";
-    const body: unknown = contentType.includes("application/json")
-      ? await response.json().catch(() => null)
-      : await response.text().catch(() => "");
+    const isJson = /^(application\/json|[^;\s]+\/[^;\s]+\+json)(?:\s*;|$)/i.test(contentType);
+    let body: unknown;
+    if (isJson) {
+      try {
+        body = await response.json();
+      } catch {
+        if (response.ok) throw new CognisecResponseError(response.status);
+        body = null;
+      }
+    } else {
+      body = await response.text().catch(() => "");
+    }
     if (!response.ok) {
-      const message =
-        body && typeof body === "object" && "error" in body && typeof body.error === "string"
-          ? body.error
-          : `Cognisec API request failed with HTTP ${response.status}.`;
-      throw new CognisecApiError(message, response.status, body);
+      throw new CognisecApiError(apiErrorMessage(body, response.status), response.status, body, response.headers);
     }
     return body as T;
   }
@@ -161,7 +201,7 @@ export class CognisecClient {
       body,
     });
     if (!uploadResponse.ok) {
-      throw new CognisecApiError("The private media upload did not complete.", uploadResponse.status, null);
+      throw new CognisecApiError("The private media upload did not complete.", uploadResponse.status, null, uploadResponse.headers);
     }
     return this.request<T>(`/ai/media/uploads/${encodeURIComponent(upload.assetId)}/complete`, {
       method: "POST",
@@ -191,7 +231,7 @@ export class CognisecClient {
     );
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw new CognisecApiError(body || "The media asset could not be read.", response.status, body);
+      throw new CognisecApiError(body || "The media asset could not be read.", response.status, body, response.headers);
     }
     return response.blob();
   }
